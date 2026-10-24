@@ -30,6 +30,29 @@ inline int gsv_sv_slots(int msg_num, int sv_in_view) {
   return remaining < 4 ? remaining : 4;
 }
 
+/// Longest silence between two GSV messages of the same burst. A burst is a few hundred bytes
+/// sent back to back, but our loop() may process it across several iterations, and u-blox
+/// may slip a $GPTXT in between -- so "any other sentence" is not a burst boundary. Bursts
+/// are at least ~1 s apart on a 1 Hz receiver (every 30 s on the reference device), so a
+/// receiver emitting GSV faster than ~3 Hz would merge consecutive bursts.
+static constexpr uint32_t GSV_BURST_GAP_MS = 300;
+
+/// Recognises the start of a GSV burst from the time since the previous GSV message.
+class GsvBurstTracker {
+ public:
+  /// Call for every GSV message; true when it starts a new burst.
+  bool on_gsv(uint32_t now_ms) {
+    const bool starts_burst = !this->seen_ || (now_ms - this->last_gsv_ms_) > GSV_BURST_GAP_MS;
+    this->seen_ = true;
+    this->last_gsv_ms_ = now_ms;
+    return starts_burst;
+  }
+
+ protected:
+  uint32_t last_gsv_ms_{0};
+  bool seen_{false};
+};
+
 /// Distinct SV IDs one talker reported in its latest GSV burst.
 class GsvTalkerCounter {
  public:
@@ -43,9 +66,12 @@ class GsvTalkerCounter {
   void add_message(int msg_num, int sv_in_view, const char *const sv_id_fields[4]) {
     if (this->fresh_) {
       this->ids_.reset();
+      this->max_in_view_ = 0;
       this->fresh_ = false;
     }
     this->has_count_ = true;
+    if (sv_in_view > this->max_in_view_)
+      this->max_in_view_ = sv_in_view;
     const int slots = gsv_sv_slots(msg_num, sv_in_view);
     for (int i = 0; i < slots; i++) {
       const char *text = sv_id_fields[i];
@@ -59,7 +85,14 @@ class GsvTalkerCounter {
     }
   }
 
-  uint16_t count() const { return static_cast<uint16_t>(this->ids_.count()); }
+  /// Distinct IDs, floored by the largest field 3 seen this burst. Each group's field 3 is at
+  /// most the true distinct count, so the floor never overcounts; it keeps a lost or
+  /// corrupted message from undercounting (with one group per talker, it IS field 3).
+  uint16_t count() const {
+    const size_t distinct = this->ids_.count();
+    const size_t floor = this->max_in_view_ > 0 ? static_cast<size_t>(this->max_in_view_) : 0;
+    return static_cast<uint16_t>(distinct > floor ? distinct : floor);
+  }
   /// False until the first GSV message for this talker arrives.
   bool has_count() const { return this->has_count_; }
 
@@ -67,6 +100,7 @@ class GsvTalkerCounter {
   /// NMEA 4.11 extended IDs stay well below this.
   static constexpr size_t MAX_SV_ID = 1024;
   std::bitset<MAX_SV_ID> ids_;
+  int max_in_view_{0};
   bool fresh_{true};
   bool has_count_{false};
 };

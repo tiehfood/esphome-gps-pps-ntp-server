@@ -18,6 +18,8 @@
 
 using esphome::gps_pps_time::GsvTalkerCounter;
 using esphome::gps_pps_time::gsv_sv_slots;
+using esphome::gps_pps_time::GsvBurstTracker;
+using esphome::gps_pps_time::GSV_BURST_GAP_MS;
 
 static int g_failures = 0;
 
@@ -110,14 +112,63 @@ static void test_count_persists_between_bursts() {
 
 // Empty and non-numeric IDs are ignored rather than counted as PRN 0.
 static void test_ignores_empty_and_garbage_ids() {
+  // Two dual-band groups of two each: the field-3 floor is 2, so any accepted bad ID would
+  // push the distinct count above it.
   GsvTalkerCounter gp;
   gp.begin_burst();
-  const char *ids[4] = {"", "x1", "0", "12"};
-  gp.add_message(1, 4, ids);
-  check(gp.count() == 1, "only the numeric non-zero ID counts");
+  const char *good[4] = {"10", "12", "", ""};
+  const char *bad[4] = {"0", "x1", "", ""};
+  const char *empty[4] = {"", "", "", ""};
+  gp.add_message(1, 2, good);
+  gp.add_message(1, 2, bad);
+  gp.add_message(1, 1, empty);
+  check(gp.count() == 2, "empty, zero and non-numeric IDs are not counted");
+}
+
+// NMEA 4.0 (LEA-M8T): GPGSV 2/2 fails its checksum and never reaches the counter. Field 3 of
+// the message that did arrive still says 6, and the old field-3 read reported 6.
+static void test_lost_message_does_not_undercount() {
+  GsvTalkerCounter gp;
+  gp.begin_burst();
+  feed(gp, "GPGSV,2,1,06,01,10,100,30,02,10,100,30,03,10,100,30,04,10,100,30");
+  check(gp.count() == 6, "a lost second message still reports field 3's 6");
+}
+
+// Dual-band: each signal group's field 3 is at most the true distinct count, so taking the
+// max with field 3 never overcounts.
+static void test_field3_floor_never_overcounts() {
+  GsvTalkerCounter gp;
+  gp.begin_burst();
+  feed(gp, "GPGSV,1,1,02,10,23,294,32,12,41,226,30,1");
+  feed(gp, "GPGSV,1,1,03,10,23,294,28,12,41,226,27,14,10,100,20,7");
+  check(gp.count() == 3, "distinct 3 = max(field 3) 3, not 2 + 3");
+}
+
+// A new burst is recognised by a gap since the previous GSV message, not by "any other
+// sentence": u-blox interleaves $GPTXT and our loop() can split one burst across iterations.
+static void test_burst_tracker_gap() {
+  GsvBurstTracker tracker;
+  check(tracker.on_gsv(1000), "first GSV ever starts a burst");
+  check(!tracker.on_gsv(1040), "next message 40 ms later is the same burst");
+  check(!tracker.on_gsv(1040 + GSV_BURST_GAP_MS), "a gap of exactly the threshold is the same burst");
+  const uint32_t second_burst = 1040 + GSV_BURST_GAP_MS + 1000;
+  check(tracker.on_gsv(second_burst), "a second later starts a new burst");
+  check(!tracker.on_gsv(second_burst + 120), "120 ms later is still the same burst");
+  check(tracker.on_gsv(second_burst + 120 + 30000), "30 s later (GSV every 30th fix) starts a new burst");
+}
+
+// millis() wraps after ~49.7 days; the gap must be computed with unsigned arithmetic.
+static void test_burst_tracker_wraps() {
+  GsvBurstTracker tracker;
+  tracker.on_gsv(0xFFFFFFF0u);
+  check(!tracker.on_gsv(0x00000010u), "a 32 ms gap across the millis() wrap is the same burst");
 }
 
 int main() {
+  test_lost_message_does_not_undercount();
+  test_field3_floor_never_overcounts();
+  test_burst_tracker_gap();
+  test_burst_tracker_wraps();
   test_capture_epoch1();
   test_signal_id_not_counted();
   test_dual_band_dedup();

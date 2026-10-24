@@ -160,9 +160,10 @@ class GPSPPSTime : public time::RealTimeClock, public gps::GPSListener {
   GsvTalkerCounter glonass_sv_counter_;
   GsvTalkerCounter galileo_sv_counter_;
   GsvTalkerCounter beidou_sv_counter_;
-  /// True while consecutive sentences are GSV; the first GSV after any other sentence
-  /// starts a new burst (GSV may come only every Nth fix, so it is not tied to RMC/GGA).
-  bool in_gsv_burst_{false};
+  /// Starts a new count when a GSV message follows a gap (GSV may come only every Nth fix,
+  /// and other sentences can interleave a burst, so neither RMC/GGA nor "any other
+  /// sentence" marks the boundary).
+  GsvBurstTracker gsv_burst_;
 
   /// Last per-constellation satellite counts
   uint16_t last_gps_sat_count_{0};

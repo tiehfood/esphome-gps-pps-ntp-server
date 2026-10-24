@@ -582,13 +582,12 @@ void GPSPPSTime::on_update(TinyGPSPlus &tiny_gps) {
   // so at most one talker is updated per call.
   const bool is_gsv = this->gp_gsv_.is_updated() || this->gl_gsv_.is_updated() || this->ga_gsv_.is_updated() ||
                       this->gb_gsv_.is_updated() || this->bd_gsv_.is_updated();
-  if (is_gsv && !this->in_gsv_burst_) {
+  if (is_gsv && this->gsv_burst_.on_gsv(millis())) {
     this->gps_sv_counter_.begin_burst();
     this->glonass_sv_counter_.begin_burst();
     this->galileo_sv_counter_.begin_burst();
     this->beidou_sv_counter_.begin_burst();
   }
-  this->in_gsv_burst_ = is_gsv;
   if (this->gp_gsv_.is_updated())
     this->gp_gsv_.feed(this->gps_sv_counter_);
   if (this->gl_gsv_.is_updated())
