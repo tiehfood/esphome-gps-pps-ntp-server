@@ -22,6 +22,7 @@ web_server:
 
 esphome:
   name: ${name}
+  min_version: 2026.8.2  # the ethernet fork is based on 2026.8.2's component
   friendly_name: ${friendly_name}
   name_add_mac_suffix: False 
   on_boot:

@@ -162,8 +162,9 @@ measures the server against GPS with no network and no second device involved.
 
 ## Building
 
-**ESPHome 2026.8.2 or newer** (tested on 2026.8.2 and 2026.10.0). Older releases are not
-supported: the `ethernet` fork is based on ESPHome 2026.8.2's component.
+**ESPHome 2026.8.2 or newer.** The reference device runs 2026.10.0. Older releases are not
+supported: the `ethernet` fork is based on ESPHome 2026.8.2's component, and the device
+configs set `min_version: 2026.8.2`, so an older ESPHome fails with a clear message.
 
 **Hardware:** an ESP32 with a **W5500** Ethernet chip. The `ethernet` component here is
 W5500-only (see [Components](#components)). The reference is a Waveshare ESP32-S3-ETH.
