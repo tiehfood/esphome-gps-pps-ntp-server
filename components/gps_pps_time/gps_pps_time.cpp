@@ -4,6 +4,7 @@
 #include <driver/mcpwm_cap.h>
 #endif
 #include <sys/time.h>
+#include <cinttypes>
 #include <cstdlib>
 #ifdef USE_ESP_IDF
 #include "esp_system.h"
@@ -120,7 +121,8 @@ void GPSPPSTime::setup() {
   if (reason == ESP_RST_PANIC && crash_ctx.magic == 0xDEAD5AFE) {
     char buf[200];
     snprintf(buf, sizeof(buf),
-             "PANIC at %us uptime | Heap: %u free, %u min | Stack HWM: %u words | PPS#%u | Loops: %u",
+             "PANIC at %" PRIu32 "s uptime | Heap: %" PRIu32 " free, %" PRIu32 " min | Stack HWM: %" PRIu32
+             " words | PPS#%" PRIu32 " | Loops: %" PRIu32,
              crash_ctx.uptime_sec, crash_ctx.heap_free, crash_ctx.heap_min,
              crash_ctx.main_stack_hwm, crash_ctx.pps_count, crash_ctx.loop_count);
     this->crash_report_ = buf;
@@ -306,7 +308,7 @@ void GPSPPSTime::apply_pps_correction_() {
     this->prev_pps_micros_ = pps_micros;
     // Normalize the reconstructed edge time to [0, 1e6) purely for diagnostic logging.
     int32_t usec_estimate = static_cast<int32_t>(((system_us_at_pps_raw % 1000000) + 1000000) % 1000000);
-    ESP_LOGD(TAG, "First PPS accepted (usec=%d), waiting for second", usec_estimate);
+    ESP_LOGD(TAG, "First PPS accepted (usec=%" PRId32 "), waiting for second", usec_estimate);
     return;
   }
 
@@ -318,7 +320,7 @@ void GPSPPSTime::apply_pps_correction_() {
   // aligned with real GPS time even when loop() is slow.
   int extra_epochs = static_cast<int>((pps_interval_us + 500000u) / 1000000u) - 1;
   if (extra_epochs > 0) {
-    ESP_LOGW(TAG, "Missed %d PPS pulse(s) (interval: %u us), advancing epoch",
+    ESP_LOGW(TAG, "Missed %d PPS pulse(s) (interval: %" PRIu32 " us), advancing epoch",
              extra_epochs, pps_interval_us);
   }
 
@@ -329,7 +331,7 @@ void GPSPPSTime::apply_pps_correction_() {
     int32_t deviation = static_cast<int32_t>(pps_interval_us) - 1000000;
     if (deviation > 500 && deviation < 10000) {
       isr_latency_us = deviation;
-      ESP_LOGD(TAG, "PPS ISR latency detected: %d us", isr_latency_us);
+      ESP_LOGD(TAG, "PPS ISR latency detected: %" PRId32 " us", isr_latency_us);
     }
   }
   this->prev_pps_micros_ = pps_micros;
@@ -355,7 +357,7 @@ void GPSPPSTime::apply_pps_correction_() {
       this->pps_period_bad_streak_++;
     if (this->pps_period_bad_streak_ >= PPS_PERIOD_BAD_STREAK && this->pps_period_healthy_) {
       this->pps_period_healthy_ = false;
-      ESP_LOGE(TAG, "PPS period out of spec (%u us, %+d us from a whole second): refusing to serve",
+      ESP_LOGE(TAG, "PPS period out of spec (%" PRIu32 " us, %+" PRId32 " us from a whole second): refusing to serve",
                pps_interval_us, period_residual_us);
     }
   } else {
@@ -364,7 +366,7 @@ void GPSPPSTime::apply_pps_correction_() {
       this->pps_period_good_streak_++;
     if (this->pps_period_good_streak_ >= PPS_PERIOD_GOOD_STREAK && !this->pps_period_healthy_) {
       this->pps_period_healthy_ = true;
-      ESP_LOGW(TAG, "PPS period back in spec (%u us): serving again", pps_interval_us);
+      ESP_LOGW(TAG, "PPS period back in spec (%" PRIu32 " us): serving again", pps_interval_us);
     }
   }
 
@@ -777,7 +779,7 @@ void GPSPPSTime::update() {
              time.year, time.month, time.day_of_month, time.hour, time.minute, time.second);
 
     if (this->gps_time_sensor_ != nullptr) {
-      char buf[20];
+      char buf[32];  // sized for any int field values, so -Wformat-truncation cannot fire
       snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
                time.year, time.month, time.day_of_month, time.hour, time.minute, time.second);
       this->gps_time_sensor_->publish_state(buf);
