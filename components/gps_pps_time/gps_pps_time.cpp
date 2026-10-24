@@ -565,31 +565,44 @@ void GPSPPSTime::apply_pps_correction_() {
 
 void GPSPPSTime::on_update(TinyGPSPlus &tiny_gps) {
   // Register TinyGPSCustom extractors on first call (needs TinyGPSPlus reference)
-  if (this->gp_gsv_sats_ == nullptr) {
-    this->gp_gsv_sats_ = new TinyGPSCustom(tiny_gps, "GPGSV", 3);
-    this->gl_gsv_sats_ = new TinyGPSCustom(tiny_gps, "GLGSV", 3);
-    this->ga_gsv_sats_ = new TinyGPSCustom(tiny_gps, "GAGSV", 3);
+  if (this->gp_gsv_.msg_num == nullptr) {
+    this->gp_gsv_.begin(tiny_gps, "GPGSV");
+    this->gl_gsv_.begin(tiny_gps, "GLGSV");
+    this->ga_gsv_.begin(tiny_gps, "GAGSV");
     // Beidou answers to either talker ID depending on CFG-NMEA-BDSTALKERID; register both.
-    this->gb_gsv_sats_ = new TinyGPSCustom(tiny_gps, "GBGSV", 3);
-    this->bd_gsv_sats_ = new TinyGPSCustom(tiny_gps, "BDGSV", 3);
+    this->gb_gsv_.begin(tiny_gps, "GBGSV");
+    this->bd_gsv_.begin(tiny_gps, "BDGSV");
   }
 
   if (tiny_gps.satellites.isValid()) {
     this->last_satellite_count_ = tiny_gps.satellites.value();
   }
 
-  // Update per-constellation satellite counts from GSV sentences
-  if (this->gp_gsv_sats_->isUpdated())
-    this->last_gps_sat_count_ = atoi(this->gp_gsv_sats_->value());
-  if (this->gl_gsv_sats_->isUpdated())
-    this->last_glonass_sat_count_ = atoi(this->gl_gsv_sats_->value());
-  if (this->ga_gsv_sats_->isUpdated())
-    this->last_galileo_sat_count_ = atoi(this->ga_gsv_sats_->value());
-  // Beidou: take whichever talker ID this receiver actually emits.
-  if (this->gb_gsv_sats_->isUpdated())
-    this->last_beidou_sat_count_ = atoi(this->gb_gsv_sats_->value());
-  else if (this->bd_gsv_sats_->isUpdated())
-    this->last_beidou_sat_count_ = atoi(this->bd_gsv_sats_->value());
+  // Per-constellation satellite counts from GSV. on_update() runs once per valid sentence,
+  // so at most one talker is updated per call.
+  const bool is_gsv = this->gp_gsv_.is_updated() || this->gl_gsv_.is_updated() || this->ga_gsv_.is_updated() ||
+                      this->gb_gsv_.is_updated() || this->bd_gsv_.is_updated();
+  if (is_gsv && !this->in_gsv_burst_) {
+    this->gps_sv_counter_.begin_burst();
+    this->glonass_sv_counter_.begin_burst();
+    this->galileo_sv_counter_.begin_burst();
+    this->beidou_sv_counter_.begin_burst();
+  }
+  this->in_gsv_burst_ = is_gsv;
+  if (this->gp_gsv_.is_updated())
+    this->gp_gsv_.feed(this->gps_sv_counter_);
+  if (this->gl_gsv_.is_updated())
+    this->gl_gsv_.feed(this->glonass_sv_counter_);
+  if (this->ga_gsv_.is_updated())
+    this->ga_gsv_.feed(this->galileo_sv_counter_);
+  if (this->gb_gsv_.is_updated())
+    this->gb_gsv_.feed(this->beidou_sv_counter_);
+  if (this->bd_gsv_.is_updated())
+    this->bd_gsv_.feed(this->beidou_sv_counter_);
+  this->last_gps_sat_count_ = this->gps_sv_counter_.count();
+  this->last_glonass_sat_count_ = this->glonass_sv_counter_.count();
+  this->last_galileo_sat_count_ = this->galileo_sv_counter_.count();
+  this->last_beidou_sat_count_ = this->beidou_sv_counter_.count();
 
   if (!tiny_gps.time.isValid() || !tiny_gps.date.isValid() ||
       !tiny_gps.time.isUpdated() || !tiny_gps.date.isUpdated() ||
@@ -736,19 +749,17 @@ void GPSPPSTime::update() {
     this->satellites_sensor_->publish_state(total);
   }
 
-  if (this->gps_satellites_sensor_ != nullptr && this->gp_gsv_sats_ != nullptr && this->gp_gsv_sats_->isValid()) {
+  if (this->gps_satellites_sensor_ != nullptr && this->gps_sv_counter_.has_count()) {
     this->gps_satellites_sensor_->publish_state(this->last_gps_sat_count_);
   }
-  if (this->glonass_satellites_sensor_ != nullptr && this->gl_gsv_sats_ != nullptr && this->gl_gsv_sats_->isValid()) {
+  if (this->glonass_satellites_sensor_ != nullptr && this->glonass_sv_counter_.has_count()) {
     this->glonass_satellites_sensor_->publish_state(this->last_glonass_sat_count_);
   }
-  if (this->galileo_satellites_sensor_ != nullptr && this->ga_gsv_sats_ != nullptr && this->ga_gsv_sats_->isValid()) {
+  if (this->galileo_satellites_sensor_ != nullptr && this->galileo_sv_counter_.has_count()) {
     this->galileo_satellites_sensor_->publish_state(this->last_galileo_sat_count_);
   }
-  // Either Beidou talker ID counts as a valid source.
-  if (this->beidou_satellites_sensor_ != nullptr &&
-      ((this->gb_gsv_sats_ != nullptr && this->gb_gsv_sats_->isValid()) ||
-       (this->bd_gsv_sats_ != nullptr && this->bd_gsv_sats_->isValid()))) {
+  // Either Beidou talker ID feeds the same counter.
+  if (this->beidou_satellites_sensor_ != nullptr && this->beidou_sv_counter_.has_count()) {
     this->beidou_satellites_sensor_->publish_state(this->last_beidou_sat_count_);
   }
 

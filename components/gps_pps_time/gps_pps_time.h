@@ -8,9 +8,39 @@
 #include "esphome/components/time/real_time_clock.h"
 #include "esphome/core/component.h"
 #include "esphome/core/hal.h"
+#include "gsv_counter.h"
 
 namespace esphome {
 namespace gps_pps_time {
+
+/// TinyGPSCustom extractors for one GSV talker ID: message number (field 2), satellites in
+/// view (field 3) and the four SV-ID slots (fields 4, 8, 12, 16). A field a short message
+/// does not reach keeps its previous value inside TinyGPSCustom; GsvTalkerCounter only reads
+/// the slots gsv_sv_slots() says are present, so those stale values are never counted.
+struct GsvTalker {
+  TinyGPSCustom *msg_num{nullptr};
+  TinyGPSCustom *sv_in_view{nullptr};
+  TinyGPSCustom *sv_id[4]{};
+
+  /// `sentence` must outlive the parser (a string literal).
+  void begin(TinyGPSPlus &tiny_gps, const char *sentence) {
+    this->msg_num = new TinyGPSCustom(tiny_gps, sentence, 2);  // NOLINT
+    this->sv_in_view = new TinyGPSCustom(tiny_gps, sentence, 3);  // NOLINT
+    for (int i = 0; i < 4; i++)
+      this->sv_id[i] = new TinyGPSCustom(tiny_gps, sentence, 4 + 4 * i);  // NOLINT
+  }
+  /// True when the sentence just parsed was this talker's GSV.
+  bool is_updated() const { return this->msg_num != nullptr && this->msg_num->isUpdated(); }
+  /// Feeds the sentence just parsed into `counter` (call only when is_updated()).
+  void feed(GsvTalkerCounter &counter) {
+    const int msg = atoi(this->msg_num->value());
+    const int in_view = atoi(this->sv_in_view->value());
+    const char *ids[4];
+    for (int i = 0; i < 4; i++)
+      ids[i] = this->sv_id[i]->value();
+    counter.add_message(msg, in_view, ids);
+  }
+};
 
 class GPSPPSTime : public time::RealTimeClock, public gps::GPSListener {
  public:
@@ -116,15 +146,23 @@ class GPSPPSTime : public time::RealTimeClock, public gps::GPSListener {
   std::string crash_report_;
   bool crash_report_pending_{false};
 
-  /// TinyGPSCustom objects for per-constellation satellite counts (GSV sentences).
+  /// Per-constellation satellites in view, counted as distinct SV IDs across every GSV group
+  /// a talker emits in one burst (NMEA 4.10 emits one group per signal -- issue #9).
   /// Beidou has two valid NMEA talker IDs: "GB" (the u-blox default) and "BD"
-  /// (CFG-NMEA-BDSTALKERID = 1). Both are registered and whichever updates wins, so
-  /// the sensor works on a stock receiver without any reconfiguration.
-  TinyGPSCustom *gp_gsv_sats_{nullptr};
-  TinyGPSCustom *gl_gsv_sats_{nullptr};
-  TinyGPSCustom *ga_gsv_sats_{nullptr};
-  TinyGPSCustom *gb_gsv_sats_{nullptr};
-  TinyGPSCustom *bd_gsv_sats_{nullptr};
+  /// (CFG-NMEA-BDSTALKERID = 1). Both feed the same counter, so the sensor works on a stock
+  /// receiver without any reconfiguration.
+  GsvTalker gp_gsv_;
+  GsvTalker gl_gsv_;
+  GsvTalker ga_gsv_;
+  GsvTalker gb_gsv_;
+  GsvTalker bd_gsv_;
+  GsvTalkerCounter gps_sv_counter_;
+  GsvTalkerCounter glonass_sv_counter_;
+  GsvTalkerCounter galileo_sv_counter_;
+  GsvTalkerCounter beidou_sv_counter_;
+  /// True while consecutive sentences are GSV; the first GSV after any other sentence
+  /// starts a new burst (GSV may come only every Nth fix, so it is not tied to RMC/GGA).
+  bool in_gsv_burst_{false};
 
   /// Last per-constellation satellite counts
   uint16_t last_gps_sat_count_{0};
