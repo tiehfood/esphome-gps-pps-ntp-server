@@ -162,10 +162,37 @@ measures the server against GPS with no network and no second device involved.
 
 ## Building
 
+**ESPHome 2026.8.2 or newer** (tested on 2026.8.2 and 2026.10.0). Older releases are not
+supported: the `ethernet` fork is based on ESPHome 2026.8.2's component.
+
+**Hardware:** an ESP32 with a **W5500** Ethernet chip. The `ethernet` component here is
+W5500-only (see [Components](#components)). The reference is a Waveshare ESP32-S3-ETH.
+
+### In your own ESPHome setup
+
+Start from [`docs/device/zeiss-esp32-s3-eth-poe-02-clean.yaml`](docs/device/zeiss-esp32-s3-eth-poe-02-clean.yaml),
+the production configuration, and adjust the pins and names for your board. It pulls the
+components from this repository:
+
+```yaml
+external_components:
+  - source: github://tiehfood/esphome-gps-pps-ntp-server@main
+    components: [ ntp_server, gps_pps_time, ethernet ]
+    refresh: 1d
+```
+
+All three components are needed. The local `ethernet` replaces ESPHome's built-in one, and
+`ntp_server` takes its receive and transmit timestamps from it.
+
+### From a clone
+
 ```bash
 source virtenv/bin/activate
 esphome compile ntp_server.yaml
 ```
+
+`ntp_server.yaml` is the development config. It extends `config_example.yaml` and loads the
+components from `components/`.
 
 ## Components
 

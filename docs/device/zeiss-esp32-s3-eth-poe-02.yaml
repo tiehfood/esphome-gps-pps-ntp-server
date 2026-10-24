@@ -281,10 +281,13 @@ ntp_server:
 #     name: "W5500 Probe Socket Status"
 #     entity_category: "diagnostic"
 external_components:
-  - source:
-      type: local
-      path: ./ntp
+  # Fetches the components straight from this repository. Pin a release tag instead of
+  # `main` for a build that does not change under you. The author's own deployment keeps
+  # its local copy instead (`source: {type: local, path: ./ntp}`), so it can build changes
+  # that are not pushed yet.
+  - source: github://tiehfood/esphome-gps-pps-ntp-server@main
     components: [ ntp_server, gps_pps_time, ethernet ]
+    refresh: 1d
 
 
 light:
