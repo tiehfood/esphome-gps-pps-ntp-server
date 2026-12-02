@@ -120,7 +120,13 @@ async def to_code(config):
     await cg.register_component(var, config)
 
     paren = await cg.get_variable(config[CONF_GPS_ID])
-    cg.add(paren.register_listener(var))
+    if hasattr(gps, "register_listener"):
+        # ESPHome 2026.11+: GPS::register_listener() and the loop that calls
+        # listeners only exist when GPS_LISTENER_COUNT is defined, and only this
+        # helper defines it. Calling the method directly no longer compiles.
+        await gps.register_listener(paren, var)
+    else:
+        cg.add(paren.register_listener(var))
 
     pps_pin = await cg.gpio_pin_expression(config[CONF_PPS_PIN])
     cg.add(var.set_pps_pin(pps_pin))

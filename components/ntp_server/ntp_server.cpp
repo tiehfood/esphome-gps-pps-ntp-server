@@ -659,7 +659,7 @@ esp_err_t NTPServer::eth_input_hook_(esp_eth_handle_t eth_handle, uint8_t *buffe
   static const uint32_t MIN_IPV4_HDR_LEN = 20;
   static const uint32_t UDP_HDR_LEN = 8;
   static const uint16_t ETHERTYPE_IPV4 = 0x0800;
-  static const uint8_t IP_PROTO_UDP = 17;
+  static const uint8_t IPV4_PROTOCOL_UDP = 17;
 
   if (length >= ETH_HDR_LEN + MIN_IPV4_HDR_LEN) {
     uint16_t ethertype = (static_cast<uint16_t>(buffer[12]) << 8) | buffer[13];
@@ -667,7 +667,7 @@ esp_err_t NTPServer::eth_input_hook_(esp_eth_handle_t eth_handle, uint8_t *buffe
       uint8_t ihl = buffer[ETH_HDR_LEN] & 0x0F;
       uint32_t ip_hdr_len = static_cast<uint32_t>(ihl) * 4;
       uint32_t udp_offset = ETH_HDR_LEN + ip_hdr_len;
-      if (ihl >= 5 && length >= udp_offset + UDP_HDR_LEN && buffer[ETH_HDR_LEN + 9] == IP_PROTO_UDP) {
+      if (ihl >= 5 && length >= udp_offset + UDP_HDR_LEN && buffer[ETH_HDR_LEN + 9] == IPV4_PROTOCOL_UDP) {
         uint16_t dst_port = (static_cast<uint16_t>(buffer[udp_offset + 2]) << 8) | buffer[udp_offset + 3];
         uint32_t ntp_offset = udp_offset + UDP_HDR_LEN;
         // The port the socket is actually bound to, not a hard-coded 123: recv_task_() refuses any

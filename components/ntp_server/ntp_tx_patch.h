@@ -44,7 +44,7 @@ inline NtpTxPatchPlan plan_ntp_tx_patch(const uint8_t *frame, uint32_t len, uint
   static constexpr uint32_t UDP_HDR_LEN = 8;
   static constexpr uint32_t NTP_PACKET_SIZE = 48;
   static constexpr uint16_t ETHERTYPE_IPV4 = 0x0800;
-  static constexpr uint8_t IP_PROTO_UDP = 17;
+  static constexpr uint8_t IPV4_PROTOCOL_UDP = 17;
 
   if (frame == nullptr || len < ETH_HDR_LEN + MIN_IPV4_HDR_LEN)
     return plan;
@@ -63,7 +63,7 @@ inline NtpTxPatchPlan plan_ntp_tx_patch(const uint8_t *frame, uint32_t len, uint
   const uint32_t udp_offset = ETH_HDR_LEN + ip_hdr_len;
   if (len < udp_offset + UDP_HDR_LEN)
     return plan;
-  if (frame[ETH_HDR_LEN + 9] != IP_PROTO_UDP)
+  if (frame[ETH_HDR_LEN + 9] != IPV4_PROTOCOL_UDP)
     return plan;
 
   const uint16_t src_port = (static_cast<uint16_t>(frame[udp_offset]) << 8) | frame[udp_offset + 1];
