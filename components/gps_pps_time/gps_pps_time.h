@@ -12,6 +12,7 @@
 #include "esphome/core/line_reader.h"
 #include "gsv_counter.h"
 #include "gsv_line.h"
+#include "rmc_status.h"
 
 namespace esphome {
 namespace gps_pps_time {
@@ -148,6 +149,11 @@ class GPSPPSTime : public time::RealTimeClock, public gps::GPSListener {
   /// the same bytes the gps component reads, in the main loop, and never consumes any.
   void on_nmea_tap_byte_(uint8_t byte);
   void handle_gsv_line_(const GsvLine &gsv);
+  /// RMC status (A/V) read from the same tap. Independent of the gps component's parser, so it
+  /// is the same on every ESPHome version: from 2026.12 the gps component delivers time only
+  /// for RMC status A, and this shows whether the receiver keeps it while PPS is locked.
+  void handle_rmc_status_(RmcStatus status);
+  RmcStatusTracker rmc_status_;
   void log_gsv_burst_();
   uart::UARTComponent *nmea_tap_uart_{nullptr};
   /// Longest NMEA line kept (without the line end), matching the gps component's own limit.

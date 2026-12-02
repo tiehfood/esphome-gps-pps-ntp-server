@@ -582,12 +582,30 @@ void GPSPPSTime::on_nmea_tap_byte_(uint8_t byte) {
   char *line = this->gsv_line_reader_.feed(byte, len);
   if (line == nullptr)
     return;
+  RmcStatus rmc_status;
+  if (parse_rmc_status(line, len, rmc_status)) {
+    this->handle_rmc_status_(rmc_status);
+    return;
+  }
   GsvLine gsv;
   if (parse_gsv_line(line, len, gsv)) {
     this->handle_gsv_line_(gsv);
   } else if (this->gsv_burst_open_ && millis() - this->gsv_last_ms_ > GSV_BURST_GAP_MS) {
     // First other sentence after the burst gap: the burst is complete.
     this->log_gsv_burst_();
+  }
+}
+
+void GPSPPSTime::handle_rmc_status_(RmcStatus status) {
+  switch (this->rmc_status_.on_status(status, this->is_synchronized())) {
+    case RmcStatusTracker::EVENT_VOID_WHILE_LOCKED:
+      ESP_LOGW(TAG, "RMC reports status V (no fix) while PPS is locked; ESPHome 2026.12+ takes no NMEA time then");
+      break;
+    case RmcStatusTracker::EVENT_BACK_TO_ACTIVE:
+      ESP_LOGI(TAG, "RMC reports status A (fix) again");
+      break;
+    case RmcStatusTracker::EVENT_NONE:
+      break;
   }
 }
 
@@ -857,6 +875,8 @@ void GPSPPSTime::update() {
       this->gps_time_sensor_->publish_state(buf);
     }
   }
+  ESP_LOGD(TAG, "RMC status: last %c, A %" PRIu32 ", V %" PRIu32 " since boot", this->rmc_status_.last_char(),
+           this->rmc_status_.active_count(), this->rmc_status_.void_count());
 #ifdef USE_ESP_IDF
   UBaseType_t stack_hwm_words = uxTaskGetStackHighWaterMark(nullptr);
   ESP_LOGD(TAG, "Main stack HWM: %u words (%u bytes)",
@@ -879,6 +899,8 @@ void GPSPPSTime::dump_config() {
   ESP_LOGCONFIG(TAG, "GPS PPS Time:");
   LOG_PIN("  PPS Pin: ", this->pps_pin_);
   ESP_LOGCONFIG(TAG, "  PPS Synced: %s", YESNO(this->pps_synced_));
+  ESP_LOGCONFIG(TAG, "  RMC status: last %c, A %" PRIu32 ", V %" PRIu32 " since boot", this->rmc_status_.last_char(),
+                this->rmc_status_.active_count(), this->rmc_status_.void_count());
 }
 
 }  // namespace gps_pps_time
