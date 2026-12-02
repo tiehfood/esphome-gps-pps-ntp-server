@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import esphome.codegen as cg
 from esphome.components import gps, sensor, text_sensor, time as time_, uart
 import esphome.config_validation as cv
@@ -34,6 +36,10 @@ gps_pps_time_ns = cg.esphome_ns.namespace("gps_pps_time")
 GPSPPSTime = gps_pps_time_ns.class_(
     "GPSPPSTime", time_.RealTimeClock, gps.GPSListener
 )
+
+# 2026.8.2 - 2026.10.x lack esphome/core/line_reader.h, which the GSV tap splits lines with.
+# Checked first so an older ESPHome fails here with a clear message instead of in the compiler.
+MIN_ESPHOME_VERSION = (2026, 11, 2)
 
 CONFIG_SCHEMA = time_.TIME_SCHEMA.extend(
     {
@@ -119,6 +125,20 @@ CONFIG_SCHEMA = time_.TIME_SCHEMA.extend(
         ),
     }
 ).extend(cv.polling_component_schema("60s"))
+CONFIG_SCHEMA = cv.All(cv.require_esphome_version(*MIN_ESPHOME_VERSION), CONFIG_SCHEMA)
+
+
+def _gps_has_native_parser():
+    """True when the gps component is the native-parser one (esphome#23402, ESPHome 2026.12+).
+
+    That change replaced TinyGPS++ and made GPSListener::on_update() take `const GPSData &`
+    instead of `TinyGPSPlus &`. It left no Python-level symbol to test: the gps package's
+    __init__ only lost its TinyGPSPlus add_library() call, and request_millisecond() and
+    friends belong to the follow-up #23427. What #23402 does add is nmea.h (GPSData, the
+    parser's field bits), next to the package, so look for that. The path comes from the
+    imported package, so it follows an external_components override of `gps` as well.
+    """
+    return (Path(gps.__file__).parent / "nmea.h").is_file()
 
 
 def _nmea_tap_uart_id(full_config, config):
@@ -155,9 +175,7 @@ async def to_code(config):
         # default IDF exclusion list; on IDF 5.5 the legacy `driver` component pulled it
         # back in, on IDF 6 nothing does.
         include_builtin_idf_component("esp_driver_mcpwm")
-    if hasattr(gps, "request_millisecond"):
-        # ESPHome 2026.12+ (native NMEA parser): GPSListener::on_update(const GPSData &).
-        # request_millisecond() arrived with it; 2026.11 and older pass TinyGPSPlus &.
+    if _gps_has_native_parser():
         cg.add_define("GPS_PPS_TIME_GPS_DATA_API")
     # GSV reaches us through UARTComponent::add_debug_callback(), compiled only with this.
     cg.add_define("USE_UART_DEBUGGER")
@@ -167,13 +185,9 @@ async def to_code(config):
     await cg.register_component(var, config)
 
     paren = await cg.get_variable(config[CONF_GPS_ID])
-    if hasattr(gps, "register_listener"):
-        # ESPHome 2026.11+: GPS::register_listener() and the loop that calls
-        # listeners only exist when GPS_LISTENER_COUNT is defined, and only this
-        # helper defines it. Calling the method directly no longer compiles.
-        await gps.register_listener(paren, var)
-    else:
-        cg.add(paren.register_listener(var))
+    # GPS::register_listener() and the loop that calls listeners only exist when
+    # GPS_LISTENER_COUNT is defined, and only this helper defines it.
+    await gps.register_listener(paren, var)
 
     tap_uart = await cg.get_variable(_nmea_tap_uart_id(CORE.config, config))
     cg.add(var.set_nmea_tap_uart(tap_uart))

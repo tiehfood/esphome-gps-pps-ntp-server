@@ -22,7 +22,7 @@ web_server:
 
 esphome:
   name: ${name}
-  min_version: 2026.8.2  # the ethernet fork is based on 2026.8.2's component
+  min_version: 2026.11.2  # the GSV tap needs esphome/core/line_reader.h (2026.11+)
   friendly_name: ${friendly_name}
   name_add_mac_suffix: False 
   on_boot:
