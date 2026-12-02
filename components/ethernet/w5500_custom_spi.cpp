@@ -9,6 +9,10 @@
 #include <esp_heap_caps.h>
 #if defined(CONFIG_SOC_MCPWM_SUPPORTED)
 #include <driver/mcpwm_cap.h>
+#include <esp_idf_version.h>
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+#include <driver/gpio.h>
+#endif
 #endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -661,7 +665,13 @@ void w5500_start_int_capture(int gpio_num) {
   ccfg.gpio_num = gpio_num;
   ccfg.prescale = 1;
   ccfg.flags.neg_edge = true;  // INTn is active low
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  // IDF 6 dropped the capture channel's pull flags; set what IDF 5.5 applied for pull_up.
+  gpio_pullup_en(static_cast<gpio_num_t>(gpio_num));
+  gpio_pulldown_dis(static_cast<gpio_num_t>(gpio_num));
+#else
   ccfg.flags.pull_up = true;
+#endif
   if (mcpwm_new_capture_channel(timer, &ccfg, &chan) != ESP_OK)
     return;
   mcpwm_capture_event_callbacks_t cbs = {};

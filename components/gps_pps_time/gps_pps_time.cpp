@@ -113,6 +113,20 @@ void GPSPPSTime::start_pps_capture_() {}
 
 void GPSPPSTime::setup() {
   ESP_LOGI(TAG, "Setting up GPS PPS time source...");
+#ifdef GPS_PPS_TIME_GPS_DATA_API
+  ESP_LOGI(TAG, "NMEA time from the gps component's native parser (GPSData, RMC status A); GSV from UART tap");
+#else
+  ESP_LOGI(TAG, "NMEA time from the gps component's TinyGPS++ (TinyGPSPlus); GSV from UART tap");
+#endif
+#ifdef USE_UART_DEBUGGER
+  if (this->nmea_tap_uart_ != nullptr) {
+    // Called for every byte the gps component reads, in its loop(); RX only.
+    this->nmea_tap_uart_->add_debug_callback([this](uart::UARTDirection direction, uint8_t byte) {
+      if (direction == uart::UART_DIRECTION_RX)
+        this->on_nmea_tap_byte_(byte);
+    });
+  }
+#endif
   this->pps_pin_->setup();
   this->pps_pin_->attach_interrupt(&GPSPPSTime::pps_isr, this, gpio::INTERRUPT_RISING_EDGE);
   this->start_pps_capture_();
@@ -563,61 +577,109 @@ void GPSPPSTime::apply_pps_correction_() {
            (long long) this->last_drift_us_);
 }
 
-void GPSPPSTime::on_update(TinyGPSPlus &tiny_gps) {
-  // Register TinyGPSCustom extractors on first call (needs TinyGPSPlus reference)
-  if (this->gp_gsv_.msg_num == nullptr) {
-    this->gp_gsv_.begin(tiny_gps, "GPGSV");
-    this->gl_gsv_.begin(tiny_gps, "GLGSV");
-    this->ga_gsv_.begin(tiny_gps, "GAGSV");
-    // Beidou answers to either talker ID depending on CFG-NMEA-BDSTALKERID; register both.
-    this->gb_gsv_.begin(tiny_gps, "GBGSV");
-    this->bd_gsv_.begin(tiny_gps, "BDGSV");
+void GPSPPSTime::on_nmea_tap_byte_(uint8_t byte) {
+  size_t len;
+  char *line = this->gsv_line_reader_.feed(byte, len);
+  if (line == nullptr)
+    return;
+  GsvLine gsv;
+  if (parse_gsv_line(line, len, gsv)) {
+    this->handle_gsv_line_(gsv);
+  } else if (this->gsv_burst_open_ && millis() - this->gsv_last_ms_ > GSV_BURST_GAP_MS) {
+    // First other sentence after the burst gap: the burst is complete.
+    this->log_gsv_burst_();
   }
+}
 
-  if (tiny_gps.satellites.isValid()) {
-    this->last_satellite_count_ = tiny_gps.satellites.value();
-  }
+void GPSPPSTime::log_gsv_burst_() {
+  this->gsv_burst_open_ = false;
+  ESP_LOGD(TAG, "GSV burst: GPS %u, GLONASS %u, Galileo %u, Beidou %u in view",
+           static_cast<unsigned>(this->last_gps_sat_count_), static_cast<unsigned>(this->last_glonass_sat_count_),
+           static_cast<unsigned>(this->last_galileo_sat_count_), static_cast<unsigned>(this->last_beidou_sat_count_));
+}
 
-  // Per-constellation satellite counts from GSV. on_update() runs once per valid sentence,
-  // so at most one talker is updated per call.
-  const bool is_gsv = this->gp_gsv_.is_updated() || this->gl_gsv_.is_updated() || this->ga_gsv_.is_updated() ||
-                      this->gb_gsv_.is_updated() || this->bd_gsv_.is_updated();
-  if (is_gsv && this->gsv_burst_.on_gsv(millis())) {
+void GPSPPSTime::handle_gsv_line_(const GsvLine &gsv) {
+  const uint32_t now = millis();
+  if (this->gsv_burst_.on_gsv(now)) {
+    if (this->gsv_burst_open_)
+      this->log_gsv_burst_();  // back-to-back bursts with no other sentence in between
     this->gps_sv_counter_.begin_burst();
     this->glonass_sv_counter_.begin_burst();
     this->galileo_sv_counter_.begin_burst();
     this->beidou_sv_counter_.begin_burst();
   }
-  if (this->gp_gsv_.is_updated())
-    this->gp_gsv_.feed(this->gps_sv_counter_);
-  if (this->gl_gsv_.is_updated())
-    this->gl_gsv_.feed(this->glonass_sv_counter_);
-  if (this->ga_gsv_.is_updated())
-    this->ga_gsv_.feed(this->galileo_sv_counter_);
-  if (this->gb_gsv_.is_updated())
-    this->gb_gsv_.feed(this->beidou_sv_counter_);
-  if (this->bd_gsv_.is_updated())
-    this->bd_gsv_.feed(this->beidou_sv_counter_);
+  this->gsv_last_ms_ = now;
+  this->gsv_burst_open_ = true;
+
+  GsvTalkerCounter *counter;
+  switch (gsv.constellation) {
+    case GSV_CONSTELLATION_GLONASS:
+      counter = &this->glonass_sv_counter_;
+      break;
+    case GSV_CONSTELLATION_GALILEO:
+      counter = &this->galileo_sv_counter_;
+      break;
+    case GSV_CONSTELLATION_BEIDOU:
+      counter = &this->beidou_sv_counter_;
+      break;
+    case GSV_CONSTELLATION_GPS:
+    default:
+      counter = &this->gps_sv_counter_;
+      break;
+  }
+  counter->add_message(gsv.msg_num, gsv.sv_in_view, gsv.sv_id);
   this->last_gps_sat_count_ = this->gps_sv_counter_.count();
   this->last_glonass_sat_count_ = this->glonass_sv_counter_.count();
   this->last_galileo_sat_count_ = this->galileo_sv_counter_.count();
   this->last_beidou_sat_count_ = this->beidou_sv_counter_.count();
+}
+
+#ifdef GPS_PPS_TIME_GPS_DATA_API
+void GPSPPSTime::on_update(const gps::GPSData &data) {
+  if (data.is_updated(gps::GPS_FIELD_SATELLITES)) {
+    this->last_satellite_count_ = data.satellites;
+  }
+
+  // Only RMC sets TIME and DATE together (GGA sets TIME alone), and the native parser sets
+  // neither from an RMC without status A: time is taken only while the receiver has a fix.
+  if (!data.is_updated(gps::GPS_FIELD_TIME) || !data.is_updated(gps::GPS_FIELD_DATE) || data.year < 2025) {
+    return;
+  }
+  this->handle_nmea_time_(NmeaTime{data.year, data.month, data.day, data.hour, data.minute, data.second});
+}
+#else
+void GPSPPSTime::on_update(TinyGPSPlus &tiny_gps) {
+  if (tiny_gps.satellites.isValid()) {
+    this->last_satellite_count_ = tiny_gps.satellites.value();
+  }
 
   if (!tiny_gps.time.isValid() || !tiny_gps.date.isValid() ||
       !tiny_gps.time.isUpdated() || !tiny_gps.date.isUpdated() ||
       tiny_gps.date.year() < 2025) {
     return;
   }
+  // Reading the fields clears TinyGPS++'s isUpdated() flags, as before.
+  NmeaTime t{};
+  t.year = tiny_gps.date.year();
+  t.month = tiny_gps.date.month();
+  t.day = tiny_gps.date.day();
+  t.hour = tiny_gps.time.hour();
+  t.minute = tiny_gps.time.minute();
+  t.second = tiny_gps.time.second();
+  this->handle_nmea_time_(t);
+}
+#endif
 
+void GPSPPSTime::handle_nmea_time_(const NmeaTime &t) {
   ESPTime val{};
-  val.year = tiny_gps.date.year();
-  val.month = tiny_gps.date.month();
-  val.day_of_month = tiny_gps.date.day();
+  val.year = t.year;
+  val.month = t.month;
+  val.day_of_month = t.day;
   val.day_of_week = 1;
   val.day_of_year = 1;
-  val.hour = tiny_gps.time.hour();
-  val.minute = tiny_gps.time.minute();
-  val.second = tiny_gps.time.second();
+  val.hour = t.hour;
+  val.minute = t.minute;
+  val.second = t.second;
   val.recalc_timestamp_utc(false);
 
   this->gps_time_valid_ = true;

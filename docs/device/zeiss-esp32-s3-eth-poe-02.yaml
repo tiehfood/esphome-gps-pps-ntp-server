@@ -26,13 +26,19 @@ esphome:
   friendly_name: ${friendly_name}
   name_add_mac_suffix: False 
   on_boot:
-    # Trim the NMEA the module emits. ESPHome's gps component drains the whole UART
-    # buffer each loop and calls every listener once per COMPLETE SENTENCE, so sentence
-    # volume -- not byte rate -- is what costs main-loop time. With 25 satellites across
-    # four constellations the GSV burst dominated it (gps loop max 135 ms).
+    # Trim the NMEA the module emits. Up to ESPHome 2026.11 the gps component (TinyGPS++)
+    # calls every listener once per complete sentence, so sentence volume -- not byte
+    # rate -- is what costs main-loop time: with 25 satellites across four constellations
+    # the GSV burst dominated it (gps loop max 135 ms, with TinyGPS++). From 2026.12
+    # the gps component has its own parser and calls listeners only after GGA and RMC.
+    # Either way gps_pps_time reads GSV itself, from the GPS UART's received bytes (a UART
+    # debug-callback tap), not through the gps component.
     # Keep GGA and RMC every fix (time, date, fix quality, satellites-in-use); drop GLL,
     # GSA and VTG entirely (unused); downrate GSV to every 30th fix, which still feeds
     # the per-constellation satellite sensors.
+    # From ESPHome 2026.12, NMEA time is taken only from RMC with status A (a fix): the new
+    # parser ignores RMC/GGA time without one. Up to 2026.11, time also arrives without a
+    # fix. PPS needs GNSS lock in both cases (CFG-TP5 emits no pulse while unlocked).
     # Re-applied on every boot deliberately: there is no V_BCKP battery, so the module
     # loses this configuration on any power cycle.
     priority: -100

@@ -1,14 +1,18 @@
 import esphome.codegen as cg
-from esphome.components import gps, sensor, text_sensor, time as time_
+from esphome.components import gps, sensor, text_sensor, time as time_, uart
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome import pins
 from esphome.const import (
     CONF_ID,
     CONF_SATELLITES,
+    CONF_UART_ID,
     STATE_CLASS_MEASUREMENT,
 )
+from esphome.core import CORE
 
 CONF_GPS_ID = "gps_id"
+CONF_NMEA_TAP_UART_ID = "nmea_tap_uart_id"
 CONF_PPS_PIN = "pps_pin"
 CONF_PPS_INTERVAL_PPB = "pps_interval_ppb"
 CONF_PPS_ISR_LATENCY = "pps_isr_latency"
@@ -35,6 +39,9 @@ CONFIG_SCHEMA = time_.TIME_SCHEMA.extend(
     {
         cv.GenerateID(): cv.declare_id(GPSPPSTime),
         cv.GenerateID(CONF_GPS_ID): cv.use_id(gps.GPS),
+        # UART whose received bytes are tapped for GSV. Defaults to the referenced gps
+        # entry's own uart_id, which is the only sensible choice; kept as an override.
+        cv.Optional(CONF_NMEA_TAP_UART_ID): cv.use_id(uart.UARTComponent),
         cv.Required(CONF_PPS_PIN): pins.internal_gpio_input_pin_schema,
         cv.Optional(CONF_SATELLITES): sensor.sensor_schema(
             icon="mdi:satellite-variant",
@@ -114,7 +121,47 @@ CONFIG_SCHEMA = time_.TIME_SCHEMA.extend(
 ).extend(cv.polling_component_schema("60s"))
 
 
+def _nmea_tap_uart_id(full_config, config):
+    """The UART to tap for GSV: the override, else the referenced gps entry's uart_id."""
+    if CONF_NMEA_TAP_UART_ID in config:
+        return config[CONF_NMEA_TAP_UART_ID]
+    gps_configs = full_config.get("gps", [])
+    if isinstance(gps_configs, dict):
+        gps_configs = [gps_configs]
+    for gps_config in gps_configs:
+        if gps_config[CONF_ID].id == config[CONF_GPS_ID].id:
+            return gps_config.get(CONF_UART_ID)
+    return None
+
+
+def _final_validate(config):
+    if _nmea_tap_uart_id(fv.full_config.get(), config) is None:
+        raise cv.Invalid(
+            f"Cannot find the UART of gps '{config[CONF_GPS_ID].id}' to read GSV sentences "
+            f"from; set '{CONF_NMEA_TAP_UART_ID}' to the GPS UART's id",
+            path=[CONF_GPS_ID],
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+
 async def to_code(config):
+    if CORE.is_esp32:
+        from esphome.components.esp32 import include_builtin_idf_component
+
+        # driver/mcpwm_cap.h (PPS hardware capture). esp_driver_mcpwm is on ESPHome's
+        # default IDF exclusion list; on IDF 5.5 the legacy `driver` component pulled it
+        # back in, on IDF 6 nothing does.
+        include_builtin_idf_component("esp_driver_mcpwm")
+    if hasattr(gps, "request_millisecond"):
+        # ESPHome 2026.12+ (native NMEA parser): GPSListener::on_update(const GPSData &).
+        # request_millisecond() arrived with it; 2026.11 and older pass TinyGPSPlus &.
+        cg.add_define("GPS_PPS_TIME_GPS_DATA_API")
+    # GSV reaches us through UARTComponent::add_debug_callback(), compiled only with this.
+    cg.add_define("USE_UART_DEBUGGER")
+
     var = cg.new_Pvariable(config[CONF_ID])
     await time_.register_time(var, config)
     await cg.register_component(var, config)
@@ -127,6 +174,9 @@ async def to_code(config):
         await gps.register_listener(paren, var)
     else:
         cg.add(paren.register_listener(var))
+
+    tap_uart = await cg.get_variable(_nmea_tap_uart_id(CORE.config, config))
+    cg.add(var.set_nmea_tap_uart(tap_uart))
 
     pps_pin = await cg.gpio_pin_expression(config[CONF_PPS_PIN])
     cg.add(var.set_pps_pin(pps_pin))

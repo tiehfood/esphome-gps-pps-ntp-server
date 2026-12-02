@@ -687,6 +687,10 @@ async def _to_code_esp32(var: cg.Pvariable, config: ConfigType) -> None:
 
     # Re-enable ESP-IDF's Ethernet driver (excluded by default to save compile time)
     include_builtin_idf_component("esp_eth")
+    # w5500_custom_spi.cpp arms the W5500 INTn MCPWM capture (driver/mcpwm_cap.h). Excluded
+    # by default too; on IDF 5.5 the legacy `driver` component pulled it back in, on IDF 6
+    # nothing does.
+    include_builtin_idf_component("esp_driver_mcpwm")
 
     if config[CONF_TYPE] in _ALWAYS_EXTERNAL_IDF_COMPONENTS:
         component = _IDF6_ETHERNET_COMPONENTS[config[CONF_TYPE]]

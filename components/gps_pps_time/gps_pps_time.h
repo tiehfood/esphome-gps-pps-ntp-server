@@ -6,40 +6,20 @@
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/time/real_time_clock.h"
+#include "esphome/components/uart/uart_component.h"
 #include "esphome/core/component.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/line_reader.h"
 #include "gsv_counter.h"
+#include "gsv_line.h"
 
 namespace esphome {
 namespace gps_pps_time {
 
-/// TinyGPSCustom extractors for one GSV talker ID: message number (field 2), satellites in
-/// view (field 3) and the four SV-ID slots (fields 4, 8, 12, 16). A field a short message
-/// does not reach keeps its previous value inside TinyGPSCustom; GsvTalkerCounter only reads
-/// the slots gsv_sv_slots() says are present, so those stale values are never counted.
-struct GsvTalker {
-  TinyGPSCustom *msg_num{nullptr};
-  TinyGPSCustom *sv_in_view{nullptr};
-  TinyGPSCustom *sv_id[4]{};
-
-  /// `sentence` must outlive the parser (a string literal).
-  void begin(TinyGPSPlus &tiny_gps, const char *sentence) {
-    this->msg_num = new TinyGPSCustom(tiny_gps, sentence, 2);  // NOLINT
-    this->sv_in_view = new TinyGPSCustom(tiny_gps, sentence, 3);  // NOLINT
-    for (int i = 0; i < 4; i++)
-      this->sv_id[i] = new TinyGPSCustom(tiny_gps, sentence, 4 + 4 * i);  // NOLINT
-  }
-  /// True when the sentence just parsed was this talker's GSV.
-  bool is_updated() const { return this->msg_num != nullptr && this->msg_num->isUpdated(); }
-  /// Feeds the sentence just parsed into `counter` (call only when is_updated()).
-  void feed(GsvTalkerCounter &counter) {
-    const int msg = atoi(this->msg_num->value());
-    const int in_view = atoi(this->sv_in_view->value());
-    const char *ids[4];
-    for (int i = 0; i < 4; i++)
-      ids[i] = this->sv_id[i]->value();
-    counter.add_message(msg, in_view, ids);
-  }
+/// Broken-down UTC time from one NMEA sentence, independent of the GPS listener API.
+struct NmeaTime {
+  uint16_t year;
+  uint8_t month, day, hour, minute, second;
 };
 
 class GPSPPSTime : public time::RealTimeClock, public gps::GPSListener {
@@ -112,10 +92,21 @@ class GPSPPSTime : public time::RealTimeClock, public gps::GPSListener {
     return this->pps_synced_ ? static_cast<time_t>(this->last_gps_epoch_) : 0;
   }
 
+#ifdef GPS_PPS_TIME_GPS_DATA_API
+  /// ESPHome 2026.12+: the native parser calls this after each GGA and RMC sentence.
+  void on_update(const gps::GPSData &data) override;
+#else
+  /// ESPHome <= 2026.11: TinyGPS++ calls this after every complete sentence.
   void on_update(TinyGPSPlus &tiny_gps) override;
+#endif
+  /// UART whose received bytes are tapped for GSV (the GPS UART; needs USE_UART_DEBUGGER).
+  void set_nmea_tap_uart(uart::UARTComponent *uart) { this->nmea_tap_uart_ = uart; }
 
  protected:
   void apply_pps_correction_();
+  /// Epoch check, NMEA/PPS divergence guard and coarse clock set for one NMEA time. Shared by
+  /// both on_update() signatures, so the time path does not depend on the listener API.
+  void handle_nmea_time_(const NmeaTime &t);
   void set_pps_time_(time_t epoch, uint32_t pps_micros, int32_t compensation_us = 0);
 
   InternalGPIOPin *pps_pin_{nullptr};
@@ -151,11 +142,21 @@ class GPSPPSTime : public time::RealTimeClock, public gps::GPSListener {
   /// Beidou has two valid NMEA talker IDs: "GB" (the u-blox default) and "BD"
   /// (CFG-NMEA-BDSTALKERID = 1). Both feed the same counter, so the sensor works on a stock
   /// receiver without any reconfiguration.
-  GsvTalker gp_gsv_;
-  GsvTalker gl_gsv_;
-  GsvTalker ga_gsv_;
-  GsvTalker gb_gsv_;
-  GsvTalker bd_gsv_;
+  ///
+  /// GSV is read from the GPS UART's received bytes through UARTComponent::add_debug_callback():
+  /// ESPHome's gps component only decodes GGA and RMC since it dropped TinyGPS++. The tap sees
+  /// the same bytes the gps component reads, in the main loop, and never consumes any.
+  void on_nmea_tap_byte_(uint8_t byte);
+  void handle_gsv_line_(const GsvLine &gsv);
+  void log_gsv_burst_();
+  uart::UARTComponent *nmea_tap_uart_{nullptr};
+  /// Longest NMEA line kept (without the line end), matching the gps component's own limit.
+  /// Local, because gps::NMEA_MAX_LINE does not exist before ESPHome 2026.12.
+  static constexpr size_t GSV_MAX_LINE = 96;
+  LineReader<GSV_MAX_LINE + 1> gsv_line_reader_;
+  /// millis() of the last GSV message, and whether its burst still awaits its DEBUG summary.
+  uint32_t gsv_last_ms_{0};
+  bool gsv_burst_open_{false};
   GsvTalkerCounter gps_sv_counter_;
   GsvTalkerCounter glonass_sv_counter_;
   GsvTalkerCounter galileo_sv_counter_;
