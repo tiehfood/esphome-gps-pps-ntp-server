@@ -314,6 +314,9 @@ void GPSPPSTime::apply_pps_correction_() {
 
   this->pps_count_++;
   this->last_pps_millis_ = millis();
+  // A pulse that follows an RMC with status V proves pulses continue without a reported fix.
+  if (this->pps_synced_ && this->rmc_status_.on_pps_while_void())
+    ESP_LOGW(TAG, "PPS keeps arriving while RMC reports status V (no fix); ESPHome 2026.12+ takes no NMEA time then");
 
   if (this->pps_count_ == 1) {
     // First accepted PPS after boot or re-sync: record timestamp and wait for
@@ -597,16 +600,8 @@ void GPSPPSTime::on_nmea_tap_byte_(uint8_t byte) {
 }
 
 void GPSPPSTime::handle_rmc_status_(RmcStatus status) {
-  switch (this->rmc_status_.on_status(status, this->is_synchronized())) {
-    case RmcStatusTracker::EVENT_VOID_WHILE_LOCKED:
-      ESP_LOGW(TAG, "RMC reports status V (no fix) while PPS is locked; ESPHome 2026.12+ takes no NMEA time then");
-      break;
-    case RmcStatusTracker::EVENT_BACK_TO_ACTIVE:
-      ESP_LOGI(TAG, "RMC reports status A (fix) again");
-      break;
-    case RmcStatusTracker::EVENT_NONE:
-      break;
-  }
+  if (this->rmc_status_.on_status(status) == RmcStatusTracker::EVENT_BACK_TO_ACTIVE)
+    ESP_LOGI(TAG, "RMC reports status A (fix) again");
 }
 
 void GPSPPSTime::log_gsv_burst_() {
@@ -713,6 +708,7 @@ void GPSPPSTime::handle_nmea_time_(const NmeaTime &t) {
                        now_tv.tv_usec / 1000;
     this->nmea_clock_delta_ms_ = static_cast<int32_t>(delta_ms);
     this->nmea_clock_delta_valid_ = true;
+    this->last_nmea_time_millis_ = millis();
     // A correct clock always puts this in [0, 1000): NMEA describes an edge that has
     // already passed and arrives before the next one. That bound is physical, not
     // calibrated -- do not retune it to an assumed parse delay. Measured here: ~73 ms,
@@ -843,7 +839,14 @@ void GPSPPSTime::update() {
   }
 
   if (this->nmea_clock_delta_sensor_ != nullptr && this->nmea_clock_delta_valid_) {
-    this->nmea_clock_delta_sensor_->publish_state(static_cast<float>(this->nmea_clock_delta_ms_));
+    // A frozen value would make a dead NMEA input look live: publish NAN once when it goes stale.
+    if (millis() - this->last_nmea_time_millis_ < NMEA_TIME_STALE_MS) {
+      this->nmea_clock_delta_sensor_->publish_state(static_cast<float>(this->nmea_clock_delta_ms_));
+      this->nmea_clock_delta_published_nan_ = false;
+    } else if (!this->nmea_clock_delta_published_nan_) {
+      this->nmea_clock_delta_sensor_->publish_state(NAN);
+      this->nmea_clock_delta_published_nan_ = true;
+    }
   }
 
   if (this->clock_offset_sensor_ != nullptr && this->pps_synced_) {
@@ -875,8 +878,9 @@ void GPSPPSTime::update() {
       this->gps_time_sensor_->publish_state(buf);
     }
   }
-  ESP_LOGD(TAG, "RMC status: last %c, A %" PRIu32 ", V %" PRIu32 " since boot", this->rmc_status_.last_char(),
-           this->rmc_status_.active_count(), this->rmc_status_.void_count());
+  ESP_LOGD(TAG, "RMC status: last %c, A %" PRIu32 ", V %" PRIu32 " (%" PRIu32 " episodes) since boot",
+           this->rmc_status_.last_char(), this->rmc_status_.active_count(), this->rmc_status_.void_count(),
+           this->rmc_status_.void_episode_count());
 #ifdef USE_ESP_IDF
   UBaseType_t stack_hwm_words = uxTaskGetStackHighWaterMark(nullptr);
   ESP_LOGD(TAG, "Main stack HWM: %u words (%u bytes)",

@@ -37,7 +37,7 @@ GPSPPSTime = gps_pps_time_ns.class_(
     "GPSPPSTime", time_.RealTimeClock, gps.GPSListener
 )
 
-# 2026.8.2 - 2026.10.x lack esphome/core/line_reader.h, which the GSV tap splits lines with.
+# line_reader.h (GSV tap) needs 2026.11.0+; 2026.11.2 is the oldest release built and tested.
 # Checked first so an older ESPHome fails here with a clear message instead of in the compiler.
 MIN_ESPHOME_VERSION = (2026, 11, 2)
 

@@ -85,38 +85,56 @@ inline bool parse_rmc_status(const char *line, size_t len, RmcStatus &out) {
 }
 
 /// What the RMC status has been since boot, and when to speak up about it.
+///
+/// The warning is decided on a PPS edge, not on the RMC: after a fix loss the receiver still emits
+/// one V sentence for the epoch whose pulse never came, so "V while locked" at RMC time cannot tell
+/// a lost fix from pulses that continue. A pulse arriving while the last RMC said V can.
 class RmcStatusTracker {
  public:
   enum Event : uint8_t {
     EVENT_NONE,
-    EVENT_VOID_WHILE_LOCKED,  ///< PPS locked but RMC reports V: warn (once until A returns)
-    EVENT_BACK_TO_ACTIVE,     ///< RMC reports A again after such a warning: info
+    EVENT_BACK_TO_ACTIVE,  ///< status A held for REARM_ACTIVE_COUNT RMCs after a warning: info
   };
 
-  /// Records one RMC status. `pps_locked` is whether PPS currently disciplines the clock. Returns
-  /// what, if anything, should be logged: a warning once per V episode (it rearms only after an
-  /// A), and the recovery only after a warning was given.
-  Event on_status(RmcStatus status, bool pps_locked) {
+  /// Consecutive A statuses needed after a warning before it can fire again, so a marginal fix
+  /// toggling A/V does not log a pair of lines every two seconds.
+  static constexpr uint32_t REARM_ACTIVE_COUNT = 10;
+
+  /// Records one RMC status. Returns EVENT_BACK_TO_ACTIVE once, when A has held long enough to
+  /// re-arm a warning that was given.
+  Event on_status(RmcStatus status) {
+    const RmcStatus previous = this->last_;
     this->last_ = status;
     if (status == RMC_STATUS_ACTIVE) {
       this->active_count_++;
-      if (this->warned_) {
+      this->active_run_++;
+      if (this->warned_ && this->active_run_ >= REARM_ACTIVE_COUNT) {
         this->warned_ = false;
         return EVENT_BACK_TO_ACTIVE;
       }
     } else if (status == RMC_STATUS_VOID) {
       this->void_count_++;
-      if (pps_locked && !this->warned_) {
-        this->warned_ = true;
-        return EVENT_VOID_WHILE_LOCKED;
-      }
+      this->active_run_ = 0;
+      if (previous != RMC_STATUS_VOID)
+        this->void_episode_count_++;
     }
     return EVENT_NONE;
+  }
+
+  /// Call on every accepted PPS edge while PPS is synchronised. Returns true once per episode when
+  /// the last RMC said V: pulses continue although the receiver reports no fix.
+  bool on_pps_while_void() {
+    if (this->last_ != RMC_STATUS_VOID || this->warned_)
+      return false;
+    this->warned_ = true;
+    return true;
   }
 
   RmcStatus last() const { return this->last_; }
   uint32_t active_count() const { return this->active_count_; }
   uint32_t void_count() const { return this->void_count_; }
+  /// Number of transitions into V (A->V, or the first RMC being V).
+  uint32_t void_episode_count() const { return this->void_episode_count_; }
   /// 'A', 'V', or '-' before the first RMC.
   char last_char() const {
     return this->last_ == RMC_STATUS_ACTIVE ? 'A' : (this->last_ == RMC_STATUS_VOID ? 'V' : '-');
@@ -126,6 +144,8 @@ class RmcStatusTracker {
   RmcStatus last_{RMC_STATUS_NONE};
   uint32_t active_count_{0};
   uint32_t void_count_{0};
+  uint32_t void_episode_count_{0};
+  uint32_t active_run_{0};
   bool warned_{false};
 };
 

@@ -50,7 +50,7 @@ web_server:
 
 esphome:
   name: ${name}
-  min_version: 2026.11.2  # the GSV tap needs esphome/core/line_reader.h (2026.11+)
+  min_version: 2026.11.2  # line_reader.h (GSV tap) needs 2026.11.0+; 2026.11.2 is the oldest release tested
   friendly_name: ${friendly_name}
   name_add_mac_suffix: False
   on_boot:

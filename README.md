@@ -164,8 +164,9 @@ measures the server against GPS with no network and no second device involved.
 
 **ESPHome 2026.11.2 or newer.** Builds without warnings on 2026.11.2 and on 2026.12-dev
 (ESPHome's native NMEA parser, esphome#23402). Older releases are not supported: the GSV tap
-needs `esphome/core/line_reader.h`, which 2026.8.2 - 2026.10.x lack, so the component fails at
-config time with a clear message and the device configs set `min_version: 2026.11.2`.
+needs `esphome/core/line_reader.h` (2026.11.0+) and 2026.11.2 is the oldest release built and
+tested, so the component fails at config time with a clear message and the device configs set
+`min_version: 2026.11.2`.
 
 **Hardware:** an ESP32 with a **W5500** Ethernet chip. The `ethernet` component here is
 W5500-only (see [Components](#components)). The reference is a Waveshare ESP32-S3-ETH.

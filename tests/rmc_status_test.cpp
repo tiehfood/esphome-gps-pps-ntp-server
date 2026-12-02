@@ -88,19 +88,45 @@ static void test_out_unchanged() {
 
 static void test_tracker() {
   using E = RmcStatusTracker;
+  const uint32_t N = RmcStatusTracker::REARM_ACTIVE_COUNT;
   RmcStatusTracker t;
-  check(t.last() == RMC_STATUS_NONE && t.last_char() == '-' && t.active_count() == 0 && t.void_count() == 0,
+  check(t.last() == RMC_STATUS_NONE && t.last_char() == '-' && t.active_count() == 0 && t.void_count() == 0 &&
+            t.void_episode_count() == 0,
         "tracker starts empty");
-  check(t.on_status(RMC_STATUS_VOID, false) == E::EVENT_NONE, "V while PPS not locked: no event");
-  check(t.on_status(RMC_STATUS_ACTIVE, false) == E::EVENT_NONE, "A without a prior warning: no event");
-  check(t.on_status(RMC_STATUS_VOID, true) == E::EVENT_VOID_WHILE_LOCKED, "V while locked: one warning");
-  check(t.on_status(RMC_STATUS_VOID, true) == E::EVENT_NONE && t.on_status(RMC_STATUS_VOID, true) == E::EVENT_NONE,
-        "further V while locked: rate-limited, no repeat");
-  check(t.on_status(RMC_STATUS_ACTIVE, true) == E::EVENT_BACK_TO_ACTIVE, "A after the warning: one info");
-  check(t.on_status(RMC_STATUS_ACTIVE, true) == E::EVENT_NONE, "A again: no event");
-  check(t.on_status(RMC_STATUS_VOID, true) == E::EVENT_VOID_WHILE_LOCKED, "next V episode warns again");
+  check(!t.on_pps_while_void(), "pulse before any RMC: no warning");
+  t.on_status(RMC_STATUS_ACTIVE);
+  check(!t.on_pps_while_void(), "pulse while last RMC is A: no warning");
+  check(t.on_status(RMC_STATUS_VOID) == E::EVENT_NONE, "V: no event from on_status");
+  check(t.on_pps_while_void(), "pulse after a V: one warning");
+  check(!t.on_pps_while_void(), "further pulses in the episode: no repeat");
+  t.on_status(RMC_STATUS_VOID);
+  check(!t.on_pps_while_void(), "still V: no repeat");
+  // A single A does not rearm, and the info comes only once A has held.
+  bool info_early = false;
+  for (uint32_t i = 0; i + 1 < N; i++)
+    info_early |= t.on_status(RMC_STATUS_ACTIVE) != E::EVENT_NONE;
+  check(!info_early, "fewer than N consecutive A: no info");
+  t.on_status(RMC_STATUS_VOID);
+  check(!t.on_pps_while_void(), "A run broken by V: warning stays latched");
+  uint32_t infos = 0;
+  for (uint32_t i = 0; i < N + 3; i++)
+    infos += t.on_status(RMC_STATUS_ACTIVE) == E::EVENT_BACK_TO_ACTIVE;
+  check(infos == 1, "N consecutive A after the warning: exactly one info");
+  t.on_status(RMC_STATUS_VOID);
+  check(t.on_pps_while_void(), "next episode after a held A warns again");
   check(t.last() == RMC_STATUS_VOID && t.last_char() == 'V', "last status V");
-  check(t.active_count() == 3 && t.void_count() == 5, "counts: 3 A, 5 V since boot");
+}
+
+static void test_flapping() {
+  // 60 alternating RMCs with a pulse after each: one warning, no info, 30 episodes counted.
+  RmcStatusTracker t;
+  uint32_t warns = 0, infos = 0;
+  for (int i = 0; i < 60; i++) {
+    infos += t.on_status(i % 2 == 0 ? RMC_STATUS_ACTIVE : RMC_STATUS_VOID) == RmcStatusTracker::EVENT_BACK_TO_ACTIVE;
+    warns += t.on_pps_while_void();
+  }
+  check(warns == 1 && infos == 0, "flapping A/V: one warning, no info");
+  check(t.void_episode_count() == 30, "flapping A/V: 30 V episodes counted");
 }
 
 int main() {
@@ -110,6 +136,7 @@ int main() {
   test_truncated();
   test_out_unchanged();
   test_tracker();
+  test_flapping();
   std::printf("%s: %d failure(s)\n", g_failures ? "FAILED" : "OK", g_failures);
   return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
